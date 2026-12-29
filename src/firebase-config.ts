@@ -8,12 +8,13 @@
 // ============================================================
 
 export const firebaseConfig = {
-  apiKey: 'PASTE_API_KEY',
-  authDomain: 'PASTE_PROJECT_ID.firebaseapp.com',
-  projectId: 'PASTE_PROJECT_ID',
-  storageBucket: 'PASTE_PROJECT_ID.firebasestorage.app',
-  messagingSenderId: 'PASTE_SENDER_ID',
-  appId: 'PASTE_APP_ID',
+  apiKey: "AIzaSyBMlRKtGlGWEhWvwyunIQaqQ9oCoRslBWM",
+  authDomain: "f4f-fund.firebaseapp.com",
+  projectId: "f4f-fund",
+  storageBucket: "f4f-fund.firebasestorage.app",
+  messagingSenderId: "492810833294",
+  appId: "1:492810833294:web:06eb19226a89dccd81e8df",
+  measurementId: "G-6ZQXGJW162"
 };
 
 // Short usernames (without @) are converted to "<username>@<LOGIN_DOMAIN>".

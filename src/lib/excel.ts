@@ -28,34 +28,57 @@ const MONTH_MAP: Record<string, string> = {
   dec: '12',
 };
 
-function parseAnyDate(v: unknown): string | null {
+function expandYear(y: string): string {
+  return y.length === 2 ? `20${y}` : y;
+}
+
+export function parseMoney(v: unknown): number {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (v === null || v === undefined) return 0;
+  const cleaned = String(v).replace(/[^0-9.-]/g, '');
+  if (!cleaned || cleaned === '-' || cleaned === '.') return 0;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+export function parseAnyDate(v: unknown): string | null {
   const iso = excelDateToISO(v);
   if (iso) return iso;
   if (typeof v !== 'string') return null;
   const s = v.trim();
-  // e.g. "15-Dec-2024" or "6-Dec-2025"
-  const dmy = s.match(/^(\d{1,2})[-/\s]([A-Za-z]{3})[A-Za-z]*[-/\s](\d{4})$/);
+  // e.g. "15-Dec-2024", "15-Dec-24", "6-Dec-25"
+  const dmy = s.match(/^(\d{1,2})[-/\s]([A-Za-z]{3})[A-Za-z]*[-/\s](\d{2}|\d{4})$/);
   if (dmy) {
     const mm = MONTH_MAP[dmy[2].toLowerCase()];
-    if (mm) return `${dmy[3]}-${mm}-${dmy[1].padStart(2, '0')}`;
+    if (mm) return `${expandYear(dmy[3])}-${mm}-${dmy[1].padStart(2, '0')}`;
   }
-  // e.g. "Jul-2024"
-  const my = s.match(/^([A-Za-z]{3})[A-Za-z]*[-/\s](\d{4})$/);
+  // e.g. "Jul-2024", "Jul-24"
+  const my = s.match(/^([A-Za-z]{3})[A-Za-z]*[-/\s](\d{2}|\d{4})$/);
   if (my) {
     const mm = MONTH_MAP[my[1].toLowerCase()];
-    if (mm) return `${my[2]}-${mm}-01`;
+    if (mm) return `${expandYear(my[2])}-${mm}-01`;
   }
   return null;
 }
 
-const ALIASES: Record<string, string> = {
-  asheek: 'ashik',
-  ashikb: 'ashik',
-  ashraful: 'asraful',
-  polah: 'polash',
-  froid: 'forid',
-  azhrul: 'azharul',
-};
+const CANONICAL_GROUPS: string[][] = [
+  ['ashik', 'asheek', 'ashikb', 'asheekujjaman', 'asheekujjjaman', 'mdasheekujjaman', 'mdasheekujjjaman'],
+  ['asraful', 'ashraful', 'mdasraful', 'mdashraful'],
+  ['palash', 'polash', 'polah', 'mdpalash'],
+  ['forid', 'froid', 'mdforid'],
+  ['azharul', 'azhrul'],
+  ['jahangir', 'chonchol'],
+  ['noman'],
+  ['tushar'],
+  ['sohel'],
+];
+
+function canonicalGroup(rawSlug: string): string[] {
+  for (const grp of CANONICAL_GROUPS) {
+    if (grp.includes(rawSlug)) return grp;
+  }
+  return [rawSlug];
+}
 
 function editDistance(a: string, b: string): number {
   const dp = Array.from({ length: a.length + 1 }, (_, i) =>
@@ -69,19 +92,35 @@ function editDistance(a: string, b: string): number {
   return dp[a.length][b.length];
 }
 
-function resolveMemberId(raw: string, members: Member[]): string | null {
+export function resolveMemberId(raw: string, members: Member[]): string | null {
   const key = slug(raw);
   if (!key) return null;
-  const aliased = ALIASES[key] || key;
-  const exact = members.find((m) => m.id === aliased || slug(m.name) === aliased);
-  if (exact) return exact.id;
+  const candidates = canonicalGroup(key);
+
+  for (const c of candidates) {
+    const exact = members.find((m) => {
+      const mSlug = slug(m.name);
+      const tokens = m.name
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t && t !== 'md');
+      return m.id === c || mSlug === c || tokens.includes(c);
+    });
+    if (exact) return exact.id;
+  }
+
   let best: Member | null = null;
   let bestDist = 3;
   for (const m of members) {
-    const d = editDistance(aliased, m.id);
-    if (d < bestDist) {
-      bestDist = d;
-      best = m;
+    const targets = [m.id, slug(m.name)];
+    for (const t of targets) {
+      for (const c of candidates) {
+        const d = editDistance(c, t);
+        if (d < bestDist) {
+          bestDist = d;
+          best = m;
+        }
+      }
     }
   }
   return best ? best.id : null;
@@ -218,7 +257,7 @@ export function buildBackupWorkbook(
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(logRows), 'Logs');
 
   // 7. Rules Sheet
-  const ruleLines = [`${settings.groupName} - Rules & Regulations`, ...(settings.rules || '').split(/\n\n+/)];
+  const ruleLines = [`${settings.groupName} - Rules & Regulations`, ...(settings.rules || '').split(/\n\n+/).filter(Boolean)];
   XLSX.utils.book_append_sheet(
     wb,
     XLSX.utils.aoa_to_sheet(ruleLines.map((line) => [line])),
@@ -286,58 +325,79 @@ export function downloadExcelBackup(
   XLSX.writeFile(wb, filename);
 }
 
-/** Parse either a Website Backup .xlsx OR the original legacy F4F Excel workbook. */
+/** Parse either a Website Backup .xlsx OR a human-edited / legacy F4F Excel workbook. */
 export function parseExcelBuffer(buf: ArrayBuffer, baseSettings: Settings = DEFAULT_SETTINGS): FullData & { mode: 'backup' | 'legacy' } {
   const wb = XLSX.read(buf, { type: 'array', cellDates: false });
 
-  // Mode A: Lossless Website Backup
-  if (wb.Sheets['F4F_Ledger'] && wb.Sheets['F4F_Members']) {
-    const rawMembers = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets['F4F_Members']);
-    const rawTxs = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets['F4F_Ledger']);
-    let settings: Settings = { ...baseSettings };
-    let investments: Investment[] = [];
-    let events: Partial<EventNote>[] = [];
+  let preloadedMembers: Member[] = [];
+  let settings: Settings = { ...DEFAULT_SETTINGS, ...baseSettings };
+  let metaInvestments: Investment[] = [];
+  let metaEvents: Partial<EventNote>[] = [];
 
-    if (wb.Sheets['F4F_Meta']) {
-      const metaRows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets['F4F_Meta'], { header: 1 });
-      for (const r of metaRows) {
-        if (r[0] === 'settings' && typeof r[1] === 'string') settings = { ...DEFAULT_SETTINGS, ...JSON.parse(r[1]) };
-        if (r[0] === 'investments' && typeof r[1] === 'string') investments = JSON.parse(r[1]);
-        if (r[0] === 'events' && typeof r[1] === 'string') events = JSON.parse(r[1]);
+  if (wb.Sheets['F4F_Meta']) {
+    const metaRows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets['F4F_Meta'], { header: 1 });
+    for (const r of metaRows) {
+      if (r[0] === 'settings' && typeof r[1] === 'string') {
+        const parsedSet = JSON.parse(r[1]) as Partial<Settings>;
+        settings = {
+          ...settings,
+          ...parsedSet,
+          rules: parsedSet.rules || settings.rules,
+          cashHolders: parsedSet.cashHolders?.length ? parsedSet.cashHolders : settings.cashHolders,
+        };
       }
+      if (r[0] === 'investments' && typeof r[1] === 'string') metaInvestments = JSON.parse(r[1]);
+      if (r[0] === 'events' && typeof r[1] === 'string') metaEvents = JSON.parse(r[1]);
     }
+  }
 
-    const members: Member[] = rawMembers.map((m, idx) => ({
+  if (wb.Sheets['F4F_Members']) {
+    const rawMembers = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets['F4F_Members']);
+    preloadedMembers = rawMembers.map((m, idx) => ({
       id: slug(String(m.id || m.name || `m${idx}`)),
-      name: String(m.name || m.id),
-      loginEmail: String(m.loginEmail || ''),
+      name: String(m.name || m.id).trim(),
+      loginEmail: String(m.loginEmail || '').trim().toLowerCase(),
       status: m.status === 'left' ? 'left' : 'active',
       joinMonth: String(m.joinMonth || settings.startMonth),
       leftDate: m.leftDate ? String(m.leftDate) : null,
       loginEnabled: m.status === 'left' ? false : Boolean(m.loginEnabled ?? true),
-      phone: String(m.phone || ''),
+      phone: String(m.phone || '').trim(),
       order: Number(m.order) || idx + 1,
     }));
+  }
 
+  // Mode A: Lossless Website Backup ONLY when F4F_Ledger actually contains rows!
+  // If F4F_Ledger is empty (e.g. user downloaded template and pasted data into Savings/Revenue/Bank/Logs),
+  // fall through to Mode B while preserving preloadedMembers (including their loginEmail & phone)!
+  if (wb.Sheets['F4F_Ledger'] && preloadedMembers.length > 0) {
+    const rawTxs = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets['F4F_Ledger']);
     const transactions: Partial<Tx>[] = rawTxs
-      .filter((t) => Number(t.amount) > 0 && t.type && t.date)
+      .filter((t) => parseMoney(t.amount) > 0 && t.type && t.date)
       .map((t) => ({
         ...(t.id ? { id: String(t.id) } : {}),
         date: String(t.date),
         type: String(t.type) as TxType,
-        amount: Number(t.amount),
+        amount: parseMoney(t.amount),
         memberId: t.memberId ? String(t.memberId) : null,
         month: t.month ? String(t.month) : null,
         investmentId: t.investmentId ? String(t.investmentId) : null,
         note: t.note ? String(t.note) : '',
       }));
 
-    return { mode: 'backup', members, transactions, investments, events, settings };
+    if (transactions.length > 0) {
+      return {
+        mode: 'backup',
+        members: preloadedMembers,
+        transactions,
+        investments: metaInvestments,
+        events: metaEvents,
+        settings,
+      };
+    }
   }
 
-  // Mode B: Original F4F Excel Workbook
-  const settings: Settings = { ...DEFAULT_SETTINGS, ...baseSettings, cashHolders: [] };
-  const members: Member[] = [];
+  // Mode B: Parse from human-readable sheets (Savings, Revenue, Bank Diposit, Late Fee, Logs, Rules, Summary)
+  const members: Member[] = [...preloadedMembers];
   const transactions: Partial<Tx>[] = [];
   const investments: Investment[] = [];
   const events: Partial<EventNote>[] = [];
@@ -348,7 +408,7 @@ export function parseExcelBuffer(buf: ArrayBuffer, baseSettings: Settings = DEFA
     return XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[found], { header: 1, raw: true, defval: null });
   };
 
-  // 1. Parse Savings matrix + discover members
+  // 1. Parse Savings matrix + match or discover members
   const savRows = getAoA('Savings');
   if (savRows.length >= 3) {
     const header = savRows[1] || [];
@@ -360,16 +420,21 @@ export function parseExcelBuffer(buf: ArrayBuffer, baseSettings: Settings = DEFA
       if (!rawName) continue;
       const cleanId = slug(rawName);
       if (!cleanId || SKIP_COLS.has(cleanId)) continue;
-      const m: Member = {
-        id: ALIASES[cleanId] || cleanId,
-        name: rawName,
-        status: 'active',
-        joinMonth: settings.startMonth,
-        leftDate: null,
-        loginEnabled: true,
-        order: members.length + 1,
-      };
-      members.push(m);
+
+      const existingId = resolveMemberId(rawName, members);
+      let m = existingId ? members.find((x) => x.id === existingId) : undefined;
+      if (!m) {
+        m = {
+          id: cleanId,
+          name: rawName.replace(/\s+/g, ' '),
+          status: 'active',
+          joinMonth: settings.startMonth,
+          leftDate: null,
+          loginEnabled: true,
+          order: members.length + 1,
+        };
+        members.push(m);
+      }
       colToMember.set(c, m);
     }
 
@@ -383,8 +448,8 @@ export function parseExcelBuffer(buf: ArrayBuffer, baseSettings: Settings = DEFA
       if (!firstMonth || ym < firstMonth) firstMonth = ym;
 
       for (const [col, mem] of colToMember.entries()) {
-        const val = Number(row[col]);
-        if (!Number.isFinite(val) || val === 0) continue;
+        const val = parseMoney(row[col]);
+        if (val === 0) continue;
         if (val > 0) {
           transactions.push({
             type: 'savings',
@@ -395,7 +460,6 @@ export function parseExcelBuffer(buf: ArrayBuffer, baseSettings: Settings = DEFA
             note: `Savings (${fmtMonth(ym)})`,
           });
         } else {
-          // Negative entry in Excel = member exited & received principal refund
           transactions.push({
             type: 'savings_refund',
             date: iso,
@@ -417,37 +481,46 @@ export function parseExcelBuffer(buf: ArrayBuffer, baseSettings: Settings = DEFA
   const summaryRows = getAoA('Summary');
   let activeSummaryInvest = 0;
   if (summaryRows.length > 0) {
-    // Check B6 (row index 5, col 1) for active Land lease balance
-    if (summaryRows[5] && typeof summaryRows[5][1] === 'number') {
-      activeSummaryInvest = Number(summaryRows[5][1]) || 0;
+    // Support both original Summary layout (row 6 "For Land lease") and exported Summary layout (row 4 "Active Invested")
+    for (let r = 0; r < Math.min(summaryRows.length, 8); r++) {
+      const label = String(summaryRows[r]?.[0] ?? '').trim().toLowerCase();
+      if (label.includes('active invested') || label.includes('for land lease')) {
+        activeSummaryInvest = parseMoney(summaryRows[r]?.[1]);
+      }
     }
-    // Check F2..G10 for In Hand Amount Details
     const holders: CashHolder[] = [];
     for (let r = 1; r < Math.min(summaryRows.length, 12); r++) {
       const hName = String(summaryRows[r]?.[5] ?? '').trim();
-      const hAmt = Number(summaryRows[r]?.[6]);
-      if (!hName || /^total$/i.test(hName) || /in hand/i.test(hName)) continue;
-      if (Number.isFinite(hAmt) && hAmt > 0) {
+      const hAmt = parseMoney(summaryRows[r]?.[6]);
+      if (!hName || /^total$/i.test(hName) || /in hand/i.test(hName) || /expected|late fee/i.test(hName)) continue;
+      if (hAmt > 0) {
         holders.push({ name: hName, amount: Math.round(hAmt * 100) / 100 });
       }
     }
-    settings.cashHolders = holders;
+    if (holders.length > 0) settings.cashHolders = holders;
   }
 
-  // 3. Parse Logs (Investments table A..E + Milestones table G..I)
+  // 3. Parse Logs (Investments table A..E + Milestones table G..I / F..H)
   const logRows = getAoA('Logs');
+  // Detect whether Other Events start at column 5 (F) or column 6 (G)
+  let evStartCol = 6;
+  for (let r = 0; r < Math.min(logRows.length, 4); r++) {
+    if (String(logRows[r]?.[5] ?? '').trim().toLowerCase() === 'date') evStartCol = 5;
+    if (String(logRows[r]?.[6] ?? '').trim().toLowerCase() === 'date') evStartCol = 6;
+  }
+
   for (let r = 2; r < logRows.length; r++) {
     const row = logRows[r];
     if (!row) continue;
 
     // Left table: Invest (Purpose, Amount, P. Name, S. Date, E. Date)
     const invTitle = String(row[0] ?? '').trim();
-    const invAmt = Number(row[1]);
+    const invAmt = parseMoney(row[1]);
     const invResp = String(row[2] ?? '').trim();
     const invStart = parseAnyDate(row[3]);
     const invEnd = parseAnyDate(row[4]);
 
-    if (invTitle && Number.isFinite(invAmt) && invAmt > 0 && invStart) {
+    if (invTitle && invTitle.toLowerCase() !== 'purpose' && invAmt > 0 && invStart) {
       const isClosed = Boolean(invEnd) && activeSummaryInvest === 0;
       const invId = `inv_${investments.length + 1}`;
       investments.push({
@@ -477,9 +550,9 @@ export function parseExcelBuffer(buf: ArrayBuffer, baseSettings: Settings = DEFA
     }
 
     // Right table: Other events (Date, Purpose, Comment)
-    const evDate = parseAnyDate(row[6]);
-    const evTitle = String(row[7] ?? '').trim();
-    const evComment = String(row[8] ?? '').trim();
+    const evDate = parseAnyDate(row[evStartCol]);
+    const evTitle = String(row[evStartCol + 1] ?? '').trim();
+    const evComment = String(row[evStartCol + 2] ?? '').trim();
     if (evDate && (evTitle || evComment)) {
       events.push({
         date: evDate,
@@ -495,11 +568,12 @@ export function parseExcelBuffer(buf: ArrayBuffer, baseSettings: Settings = DEFA
     const row = revRows[r];
     if (!row) continue;
     const date = parseAnyDate(row[0]);
-    const amt = Number(row[1]);
-    if (!date || !Number.isFinite(amt) || amt === 0) continue;
+    const amt = parseMoney(row[1]);
+    if (!date || amt === 0) continue;
     const purpose = String(row[2] ?? '').trim();
     const comment = String(row[3] ?? '').trim();
-    const note = [purpose, comment].filter(Boolean).join(' — ');
+    const isGenericLabel = /^revenue \/ profit received$|^profit paid to leaving member$|^expense/i.test(purpose);
+    const note = isGenericLabel ? comment : [purpose, comment].filter(Boolean).join(' — ');
 
     if (amt > 0) {
       transactions.push({
@@ -509,9 +583,10 @@ export function parseExcelBuffer(buf: ArrayBuffer, baseSettings: Settings = DEFA
         note: note || 'Revenue',
       });
     } else {
-      const firstWord = purpose.split(/\s+/)[0] || '';
+      const checkText = `${purpose} ${comment}`;
+      const firstWord = (isGenericLabel ? comment : purpose).split(/\s+/)[0] || '';
       const matchedMember = resolveMemberId(firstWord, members);
-      if (matchedMember && /left|profit/i.test(purpose)) {
+      if (/left|profit/i.test(checkText)) {
         transactions.push({
           type: 'profit_payout',
           date,
@@ -537,11 +612,12 @@ export function parseExcelBuffer(buf: ArrayBuffer, baseSettings: Settings = DEFA
     const row = bankRows[r];
     if (!row) continue;
     const date = parseAnyDate(row[0]);
-    const amt = Number(row[1]);
-    if (!date || !Number.isFinite(amt) || amt === 0) continue;
-    const byWho = String(row[2] ?? '').trim();
-    const slip = String(row[3] ?? '').trim();
-    const note = [byWho ? `By ${byWho}` : '', slip].filter(Boolean).join(' — ');
+    const amt = parseMoney(row[1]);
+    if (!date || amt === 0) continue;
+    const col2 = String(row[2] ?? '').trim();
+    const col3 = String(row[3] ?? '').trim();
+    const isTypeCol = /^bank in$|^bank out$|^deposit$|^withdraw/i.test(col3);
+    const note = isTypeCol ? col2 : [col2 ? (col2.startsWith('By ') ? col2 : `By ${col2}`) : '', col3].filter(Boolean).join(' — ');
     transactions.push({
       type: amt > 0 ? 'bank_deposit' : 'bank_withdraw',
       date,
@@ -556,11 +632,12 @@ export function parseExcelBuffer(buf: ArrayBuffer, baseSettings: Settings = DEFA
     const row = lfRows[r];
     if (!row) continue;
     const person = String(row[0] ?? '').trim();
-    const amt = Number(row[1]);
+    const amt = parseMoney(row[1]);
     const date = parseAnyDate(row[2]) || todayISO();
-    const cost = Number(row[3]);
+    const cost = parseMoney(row[3]);
+    const extraNote = String(row[4] ?? '').trim();
 
-    if (person && Number.isFinite(amt) && amt > 0) {
+    if (person && !/^fund expense$/i.test(person) && amt > 0) {
       const mId = resolveMemberId(person, members);
       transactions.push({
         type: 'late_fee',
@@ -568,15 +645,15 @@ export function parseExcelBuffer(buf: ArrayBuffer, baseSettings: Settings = DEFA
         month: date.slice(0, 7),
         memberId: mId,
         amount: amt,
-        note: mId ? `Late fee` : `Late fee (${person})`,
+        note: extraNote || (mId ? 'Late fee' : `Late fee (${person})`),
       });
     }
-    if (Number.isFinite(cost) && cost > 0) {
+    if (cost > 0) {
       transactions.push({
         type: 'late_fee_expense',
         date,
         amount: cost,
-        note: 'Late-fee fund expense',
+        note: extraNote || 'Late-fee fund expense',
       });
     }
   }

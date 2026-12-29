@@ -3,7 +3,8 @@ dist
 *.local
 *.tsbuildinfo
 .DS_Store
-# Never commit real financial data to a public repo
+# Never commit arbitrary spreadsheets except the official synced F4F-Backup.xlsx
 *.xlsx
+!F4F-Backup.xlsx
 *.xls
 *.csv

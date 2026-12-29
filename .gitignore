@@ -1,0 +1,9 @@
+node_modules
+dist
+*.local
+*.tsbuildinfo
+.DS_Store
+# Never commit real financial data to a public repo
+*.xlsx
+*.xls
+*.csv

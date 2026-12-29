@@ -48,6 +48,23 @@ service cloud.firestore {
       allow update, delete: if isSuper();
     }
 
+    // GitHub Auto-Excel Backup config (token stored in Firestore, never in source code).
+    // Super Admin manages config; active Accountant can read it to auto-push F4F-Backup.xlsx on edits.
+    match /config/github {
+      allow get: if isSuper() || isAccountant();
+      allow create, delete: if isSuper();
+      allow update: if isSuper() || (
+        isAccountant() &&
+        resource != null &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'lastSyncedHash',
+          'lastSyncedAt',
+          'lastSyncedBy',
+          'lastError'
+        ])
+      );
+    }
+
     // Settings & Rules: Super Admin manages everything; Accountant may update cashHolders.
     match /config/settings {
       allow read: if isAllowed();

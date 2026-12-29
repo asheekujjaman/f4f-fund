@@ -103,6 +103,26 @@ export interface LogEntry {
   summary: string;
 }
 
+export interface GitHubSyncConfig {
+  enabled: boolean;
+  repo: string; // e.g. "asheekujjaman/f4f-fund"
+  branch: string; // e.g. "main"
+  filePath: string; // e.g. "F4F-Backup.xlsx"
+  token: string;
+  lastSyncedHash?: string;
+  lastSyncedAt?: number;
+  lastSyncedBy?: string;
+  lastError?: string | null;
+}
+
+export const DEFAULT_GITHUB_SYNC: GitHubSyncConfig = {
+  enabled: false,
+  repo: 'asheekujjaman/f4f-fund',
+  branch: 'main',
+  filePath: 'F4F-Backup.xlsx',
+  token: '',
+};
+
 export const DEFAULT_SETTINGS: Settings = {
   groupName: 'F4F Funding Group',
   startMonth: '2024-07',

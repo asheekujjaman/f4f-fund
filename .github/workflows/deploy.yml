@@ -3,6 +3,9 @@ name: Build and Deploy to GitHub Pages
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.xlsx'
+      - '**.xls'
   workflow_dispatch:
 
 permissions:

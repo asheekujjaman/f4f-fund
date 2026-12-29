@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -9,11 +9,14 @@ import {
 import { collection, doc, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { toLoginEmail } from '../firebase-config';
-import { claimSuperAdmin, memberEmail } from '../lib/db';
+import { claimSuperAdmin, memberEmail, updateGitHubSyncStatus } from '../lib/db';
+import { computeDataHash, pushExcelToGitHub } from '../lib/githubSync';
 import {
+  DEFAULT_GITHUB_SYNC,
   DEFAULT_ROLES,
   DEFAULT_SETTINGS,
   type EventNote,
+  type GitHubSyncConfig,
   type Investment,
   type LogEntry,
   type Member,
@@ -46,6 +49,9 @@ interface AppState {
   logs: LogEntry[];
   settings: Settings;
   roles: Roles;
+  ghSync: GitHubSyncConfig;
+  ghSyncState: 'idle' | 'syncing' | 'synced' | 'error';
+  syncGitHubNow: (overrideConfig?: GitHubSyncConfig) => Promise<void>;
   memberName: (id?: string | null) => string;
   login: (username: string, password: string) => Promise<void>;
   setupFirstAdmin: (username: string, password: string) => Promise<void>;
@@ -80,7 +86,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [roles, setRoles] = useState<Roles>(DEFAULT_ROLES);
+  const [ghSync, setGhSync] = useState<GitHubSyncConfig>(DEFAULT_GITHUB_SYNC);
+  const [ghSyncState, setGhSyncState] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const [loaded, setLoaded] = useState<Record<string, boolean>>({});
+  const inFlightHash = useRef<string | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -229,6 +238,91 @@ export function AppProvider({ children }: { children: ReactNode }) {
     !isSuper && userEmail && roles.accountantEmail && userEmail === roles.accountantEmail.toLowerCase(),
   );
   const role: Role = isSuper ? 'super' : isAccountant ? 'accountant' : 'member';
+  const canEdit = role !== 'member';
+  const dataReady =
+    rolesLoaded && (needsInit || denied || ['members', 'txs', 'inv', 'settings'].every((k) => loaded[k]));
+
+  // Subscribe to config/github for Super Admin & active Accountant so edits auto-sync F4F-Backup.xlsx to GitHub
+  useEffect(() => {
+    if (!user || !db || !rolesLoaded || needsInit || denied || !canEdit) {
+      setGhSync(DEFAULT_GITHUB_SYNC);
+      return;
+    }
+    return onSnapshot(
+      doc(db, 'config', 'github'),
+      (s) => {
+        if (s.exists()) {
+          const d = { ...DEFAULT_GITHUB_SYNC, ...(s.data() as Partial<GitHubSyncConfig>) };
+          setGhSync(d);
+          if (d.lastError) setGhSyncState('error');
+          else if (d.lastSyncedAt) setGhSyncState('synced');
+        } else {
+          setGhSync(DEFAULT_GITHUB_SYNC);
+        }
+      },
+      () => {},
+    );
+  }, [user, rolesLoaded, needsInit, denied, canEdit]);
+
+  const displayName = useMemo(() => {
+    const m = members.find((x) => memberEmail(x) === userEmail) || members.find((x) => x.id === username);
+    return m ? m.name : username;
+  }, [members, userEmail, username]);
+
+  const syncGitHubNow = useCallback(
+    async (overrideConfig?: GitHubSyncConfig) => {
+      const cfg = overrideConfig || ghSync;
+      if (!cfg.token || !cfg.repo) throw new Error('GitHub repo and token are required.');
+      const targetHash = computeDataHash(members, txs, investments, events, settings);
+      inFlightHash.current = targetHash;
+      setGhSyncState('syncing');
+      try {
+        const { hash } = await pushExcelToGitHub({
+          config: cfg,
+          members,
+          txs,
+          investments,
+          events,
+          settings,
+          by: displayName || 'admin',
+        });
+        await updateGitHubSyncStatus({
+          lastSyncedHash: hash,
+          lastSyncedAt: Date.now(),
+          lastSyncedBy: displayName || 'admin',
+          lastError: null,
+        });
+        setGhSyncState('synced');
+      } catch (ex: unknown) {
+        const msg = ex instanceof Error ? ex.message : 'GitHub Excel sync failed';
+        setGhSyncState('error');
+        await updateGitHubSyncStatus({
+          lastSyncedAt: Date.now(),
+          lastSyncedBy: displayName || 'admin',
+          lastError: msg,
+        }).catch(() => {});
+        throw ex;
+      } finally {
+        inFlightHash.current = null;
+      }
+    },
+    [ghSync, members, txs, investments, events, settings, displayName],
+  );
+
+  // Automatic debounced background push to GitHub whenever any financial record changes
+  useEffect(() => {
+    if (!dataReady || needsInit || denied || !canEdit) return;
+    if (!ghSync.enabled || !ghSync.token || !ghSync.repo) return;
+    if (members.length === 0 && txs.length === 0) return;
+
+    const currentHash = computeDataHash(members, txs, investments, events, settings);
+    if (currentHash === ghSync.lastSyncedHash || inFlightHash.current === currentHash) return;
+
+    const timer = window.setTimeout(() => {
+      syncGitHubNow().catch((e) => console.error('Auto GitHub Excel sync failed:', e));
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [dataReady, needsInit, denied, canEdit, ghSync, members, txs, investments, events, settings, syncGitHubNow]);
 
   const value = useMemo<AppState>(() => {
     const names = new Map(members.map((m) => [m.id, m.name]));
@@ -240,12 +334,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       userEmail,
       myMember,
       authReady,
-      dataReady: rolesLoaded && (needsInit || denied || ['members', 'txs', 'inv', 'settings'].every((k) => loaded[k])),
+      dataReady,
       portalInitialized,
       needsInit,
       denied,
       role,
-      canEdit: role !== 'member',
+      canEdit,
       isSuper,
       theme,
       setTheme: setThemeState,
@@ -256,6 +350,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       logs,
       settings,
       roles,
+      ghSync,
+      ghSyncState,
+      syncGitHubNow,
       memberName: (id) => (id ? names.get(id) || id : '—'),
       login: async (u, p) => {
         if (!auth) throw new Error('Firebase not configured');
@@ -299,8 +396,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     investments,
     events,
     logs,
+    dataReady,
+    canEdit,
     settings,
     roles,
+    ghSync,
+    ghSyncState,
+    syncGitHubNow,
   ]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

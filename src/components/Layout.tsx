@@ -6,6 +6,8 @@ import {
   Briefcase,
   Building2,
   CalendarCheck2,
+  CheckCircle2,
+  CloudUpload,
   FileSpreadsheet,
   History,
   LayoutDashboard,
@@ -39,7 +41,7 @@ const NAV = [
 ];
 
 export function Layout({ children }: { children: ReactNode }) {
-  const { settings, username, role, canEdit, logout } = useApp();
+  const { settings, username, role, canEdit, ghSync, ghSyncState, logout } = useApp();
   const [drawer, setDrawer] = useState(false);
   const [quickTx, setQuickTx] = useState(false);
 
@@ -128,6 +130,41 @@ export function Layout({ children }: { children: ReactNode }) {
           })}
 
           <div className="sidebar-foot stack" style={{ gap: 10, padding: '14px 8px 4px' }}>
+            {canEdit && ghSync.enabled && (
+              <NavLink
+                to="/backup"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  padding: '7px 10px',
+                  borderRadius: 10,
+                  background: 'rgba(255,255,255,0.08)',
+                  color: '#fff',
+                  fontSize: 12,
+                  fontWeight: 600,
+                }}
+                onClick={() => setDrawer(false)}
+              >
+                {ghSyncState === 'syncing' ? (
+                  <>
+                    <CloudUpload size={14} />
+                    <span>Syncing Excel to GitHub…</span>
+                  </>
+                ) : ghSyncState === 'error' ? (
+                  <>
+                    <AlertCircle size={14} color="#ff8a9a" />
+                    <span>GitHub Excel Sync Error</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 size={14} color="#4be3a4" />
+                    <span>GitHub Excel Auto-Sync ON</span>
+                  </>
+                )}
+              </NavLink>
+            )}
+
             <div>
               <div style={{ fontSize: 11, opacity: 0.65, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                 Color Theme

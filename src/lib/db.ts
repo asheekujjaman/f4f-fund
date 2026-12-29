@@ -185,6 +185,28 @@ export async function saveCashHolders(cashHolders: CashHolder[], by: string) {
   await batch.commit();
 }
 
+export async function saveGitHubSyncConfig(cfg: import('../types').GitHubSyncConfig, by: string) {
+  const batch = writeBatch(fs());
+  batch.set(doc(fs(), 'config', 'github'), clean(cfg));
+  addLog(
+    batch,
+    by,
+    'settings',
+    'github',
+    cfg.enabled ? `Enabled Auto GitHub Excel Sync (${cfg.repo}/${cfg.filePath})` : 'Disabled Auto GitHub Excel Sync',
+  );
+  await batch.commit();
+}
+
+export async function updateGitHubSyncStatus(status: {
+  lastSyncedHash?: string;
+  lastSyncedAt: number;
+  lastSyncedBy: string;
+  lastError: string | null;
+}) {
+  await setDoc(doc(fs(), 'config', 'github'), clean(status), { merge: true });
+}
+
 export async function assignAccountant(
   current: Roles,
   member: Member | null,

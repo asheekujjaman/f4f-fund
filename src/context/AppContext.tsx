@@ -1,9 +1,15 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import { collection, doc, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { toLoginEmail } from '../firebase-config';
-import { memberEmail } from '../lib/db';
+import { claimSuperAdmin, memberEmail } from '../lib/db';
 import {
   DEFAULT_ROLES,
   DEFAULT_SETTINGS,
@@ -25,6 +31,7 @@ interface AppState {
   myMember: Member | null;
   authReady: boolean;
   dataReady: boolean;
+  portalInitialized: boolean | null;
   needsInit: boolean;
   denied: boolean;
   role: Role;
@@ -41,6 +48,7 @@ interface AppState {
   roles: Roles;
   memberName: (id?: string | null) => string;
   login: (username: string, password: string) => Promise<void>;
+  setupFirstAdmin: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -61,6 +69,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   });
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [portalInitialized, setPortalInitialized] = useState<boolean | null>(null);
   const [rolesLoaded, setRolesLoaded] = useState(false);
   const [needsInit, setNeedsInit] = useState(false);
   const [denied, setDenied] = useState(false);
@@ -77,6 +86,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (!db) {
+      setPortalInitialized(true);
+      return;
+    }
+    return onSnapshot(
+      doc(db, 'config', 'init'),
+      (s) => setPortalInitialized(s.exists()),
+      () => setPortalInitialized(null),
+    );
+  }, []);
 
   useEffect(() => {
     if (!auth) {
@@ -220,6 +241,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       myMember,
       authReady,
       dataReady: rolesLoaded && (needsInit || denied || ['members', 'txs', 'inv', 'settings'].every((k) => loaded[k])),
+      portalInitialized,
       needsInit,
       denied,
       role,
@@ -239,6 +261,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!auth) throw new Error('Firebase not configured');
         await signInWithEmailAndPassword(auth, toLoginEmail(u), p);
       },
+      setupFirstAdmin: async (u, p) => {
+        if (!auth) throw new Error('Firebase not configured');
+        const email = toLoginEmail(u);
+        let cred;
+        try {
+          cred = await createUserWithEmailAndPassword(auth, email, p);
+        } catch (ex: unknown) {
+          const code = (ex as { code?: string })?.code || '';
+          if (code.includes('email-already-in-use')) {
+            cred = await signInWithEmailAndPassword(auth, email, p);
+          } else {
+            throw ex;
+          }
+        }
+        await claimSuperAdmin(cred.user.uid, cred.user.email || email);
+      },
       logout: async () => {
         if (auth) await signOut(auth);
       },
@@ -248,6 +286,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     userEmail,
     username,
     authReady,
+    portalInitialized,
     rolesLoaded,
     needsInit,
     denied,

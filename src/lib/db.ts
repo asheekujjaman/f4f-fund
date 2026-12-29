@@ -64,8 +64,9 @@ export async function claimSuperAdmin(uid: string, email: string) {
   };
   // Step 1: Create config/roles first so security rules immediately recognize Super Admin
   await setDoc(doc(fs(), 'config', 'roles'), initialRoles);
-  // Step 2: Seed initial settings + audit log
+  // Step 2: Mark portal initialized + seed initial settings + audit log
   const batch = writeBatch(fs());
+  batch.set(doc(fs(), 'config', 'init'), { initialized: true, at: Date.now() });
   batch.set(doc(fs(), 'config', 'settings'), DEFAULT_SETTINGS, { merge: true });
   addLog(batch, shortId, 'settings', 'roles', 'Initialized Super Admin & database');
   await batch.commit();

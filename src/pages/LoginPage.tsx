@@ -6,7 +6,7 @@ import { isConfigured } from '../firebase-config';
 import { claimSuperAdmin } from '../lib/db';
 
 export function LoginPage() {
-  const { user, userEmail, needsInit, denied, login, logout } = useApp();
+  const { user, userEmail, portalInitialized, needsInit, denied, login, setupFirstAdmin, logout } = useApp();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
@@ -25,7 +25,6 @@ export function LoginPage() {
           <h2 style={{ textAlign: 'center' }}>Connect Firebase Project</h2>
           <p className="muted small" style={{ margin: 0 }}>
             Open <code>src/firebase-config.ts</code> and paste your free Firebase Web App config values, then deploy or reload.
-            Follow <code>SETUP_GUIDE.md</code> for step-by-step instructions.
           </p>
         </div>
       </div>
@@ -56,8 +55,7 @@ export function LoginPage() {
           </div>
           <h2 style={{ textAlign: 'center' }}>Activate Super Admin</h2>
           <p className="muted small" style={{ textAlign: 'center', margin: 0 }}>
-            Signed in as <b>{userEmail}</b>. Since this database is brand new, click below once to lock your account as the permanent{' '}
-            <b>Super Admin</b>.
+            Signed in as <b>{userEmail}</b>. Click below once to lock your account as the permanent <b>Super Admin</b>.
           </p>
           {err && (
             <div className="alert error">
@@ -95,19 +93,31 @@ export function LoginPage() {
     );
   }
 
+  const isFirstSetup = portalInitialized === false;
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErr('');
     if (!username.trim() || !password) {
-      setErr('Enter your username and password.');
+      setErr('Enter your username/email and password.');
+      return;
+    }
+    if (isFirstSetup && password.length < 6) {
+      setErr('Password must be at least 6 characters.');
       return;
     }
     setBusy(true);
     try {
-      await login(username, password);
+      if (isFirstSetup) {
+        await setupFirstAdmin(username, password);
+      } else {
+        await login(username, password);
+      }
     } catch (ex: unknown) {
       const code = (ex as { code?: string })?.code || '';
-      if (
+      if (code.includes('configuration-not-found')) {
+        setErr('Firebase Email/Password Sign-In is not enabled yet in Firebase Console → Authentication → Sign-in method.');
+      } else if (
         code.includes('invalid-credential') ||
         code.includes('wrong-password') ||
         code.includes('user-not-found') ||
@@ -128,17 +138,25 @@ export function LoginPage() {
     <div className="center-screen">
       <div className="card login-card stack">
         <div className="row between">
-          <span className="badge">
-            <Lock size={12} /> Private Member Portal
-          </span>
+          {isFirstSetup ? (
+            <span className="badge primary">
+              <ShieldCheck size={12} /> One-Time Admin Setup
+            </span>
+          ) : (
+            <span className="badge">
+              <Lock size={12} /> Private Member Portal
+            </span>
+          )}
           <ThemeSwitcher compact />
         </div>
 
         <div style={{ textAlign: 'center', marginTop: 4 }}>
           <div className="brand-logo">F4F</div>
-          <h2>F4F Funding Group</h2>
+          <h2>{isFirstSetup ? 'Create Super Admin' : 'F4F Funding Group'}</h2>
           <p className="muted small" style={{ margin: '4px 0 0' }}>
-            Sign in with your assigned member username & password
+            {isFirstSetup
+              ? 'First-time setup: enter your Super Admin email/username & password. Public registration locks permanently after this.'
+              : 'Sign in with your assigned member username & password'}
           </p>
         </div>
 
@@ -151,12 +169,12 @@ export function LoginPage() {
 
         <form onSubmit={handleSubmit} className="stack" style={{ gap: 14 }}>
           <label className="field">
-            <span>Username or Email</span>
+            <span>{isFirstSetup ? 'Super Admin Email or Username' : 'Username or Email'}</span>
             <input
               type="text"
               className="input"
               autoComplete="username"
-              placeholder="Enter your username"
+              placeholder={isFirstSetup ? 'e.g. ashik or your Gmail' : 'Enter your username'}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               required
@@ -164,13 +182,13 @@ export function LoginPage() {
           </label>
 
           <label className="field">
-            <span>Password</span>
+            <span>{isFirstSetup ? 'Choose Super Admin Password' : 'Password'}</span>
             <div className="pw-wrap">
               <input
                 type={showPw ? 'text' : 'password'}
                 className="input"
                 style={{ paddingRight: 42 }}
-                autoComplete="current-password"
+                autoComplete={isFirstSetup ? 'new-password' : 'current-password'}
                 placeholder="••••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -188,14 +206,24 @@ export function LoginPage() {
           </label>
 
           <button type="submit" className="btn primary" style={{ padding: '11px 16px' }} disabled={busy}>
-            <LogIn size={18} /> {busy ? 'Signing in…' : 'Sign In'}
+            {isFirstSetup ? (
+              <>
+                <ShieldCheck size={18} /> {busy ? 'Activating…' : 'Activate Super Admin & Sign In'}
+              </>
+            ) : (
+              <>
+                <LogIn size={18} /> {busy ? 'Signing in…' : 'Sign In'}
+              </>
+            )}
           </button>
         </form>
 
-        <div className="row" style={{ justifyContent: 'center', gap: 6, fontSize: 12, color: 'var(--muted)' }}>
-          <KeyRound size={13} />
-          <span>Forgot password? Contact Super Admin to reset.</span>
-        </div>
+        {!isFirstSetup && (
+          <div className="row" style={{ justifyContent: 'center', gap: 6, fontSize: 12, color: 'var(--muted)' }}>
+            <KeyRound size={13} />
+            <span>Forgot password? Contact Super Admin to reset.</span>
+          </div>
+        )}
       </div>
     </div>
   );

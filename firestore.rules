@@ -35,6 +35,12 @@ service cloud.firestore {
       return isAccountant() && dateStr is string && dateStr >= roles().accountantSince;
     }
 
+    // Public boolean marker (no emails/UIDs) so LoginPage knows if One-Time Super Admin Setup is still open.
+    match /config/init {
+      allow get: if true;
+      allow create, update, delete: if isSuper();
+    }
+
     // First signed-in owner claims Super Admin once; no usernames/emails hardcoded in rules.
     match /config/roles {
       allow get: if authed() && (!hasRoles() || isAllowed());
